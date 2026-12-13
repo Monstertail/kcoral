@@ -7,6 +7,10 @@
 
 KCoral executes GPU benchmark programs remotely. It manages GPU and node resources and provides a unified endpoint.
 
+> [!NOTE]
+> This fork of [mlc-ai/kcoral](https://github.com/mlc-ai/kcoral) adds experimental support for
+> AMD GPUs on its `rocm` branch. See [AMD GPUs (ROCm)](#amd-gpus-rocm-experimental).
+
 <p align="center">
   <a href="https://kcoral.mlc.ai/"><strong>Website</strong></a> ·
   <a href="https://kcoral.mlc.ai/docs/"><strong>Documentation</strong></a> ·
@@ -80,6 +84,31 @@ for CPU compilation, GPU selection, worker settings and limits.
 
 [File cache configuration](docs/server-guide/launch-the-server.md#cache) covers
 the persistent cache directory, capacity and disabling caching.
+
+### AMD GPUs (ROCm, experimental)
+
+GPU workers also run on AMD Instinct GPUs. This was checked on one MI355X with PyTorch
+2.11 for ROCm 7.2: a first program, exclusive leases across concurrent clients, the GPU
+released during `cpu_only` calls, `benchmark()`, and recovery after a failed program.
+
+Install with the `server-rocm` extra, which leaves out the NVIDIA packages and keeps the
+PyTorch your ROCm installation provides (a source build also needs Rust for the router; see
+[installation](docs/getting-started/installation.md)):
+
+```bash
+pip install "kcoral[server-rocm] @ git+https://github.com/Monstertail/kcoral@rocm"
+```
+
+- A GPU id is the index HIP gives a card with no visibility mask: the KFD topology's GPUs
+  this process can open, in node order. Workers set `HIP_VISIBLE_DEVICES`; start the server
+  without `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `CUDA_VISIBLE_DEVICES`.
+- Detection looks for a usable `/dev/kfd`; `KCORAL_GPU_VENDOR=amd` or `nvidia` overrides it.
+- The sandbox binds `/dev/kfd`, the worker's `/dev/dri/renderD*` nodes and `/opt/rocm`.
+- `benchmark()` times each call with stream events (`"timer": "hip_events"`), which include
+  the launch gap before the first kernel; its flush also covers the 256 MiB Infinity Cache.
+- Not available on ROCm: TIRx and CuTe DSL uploads, the CUPTI check that a `cpu_only`
+  function makes no GPU call (such functions run unwatched), the device UUID check at
+  worker start, and the `ncu` and `compute-sanitizer` tools.
 
 ## Route across nodes
 
