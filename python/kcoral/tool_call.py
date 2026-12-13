@@ -9,10 +9,9 @@ import re
 from functools import wraps
 from pathlib import Path
 
-from kcoral.tools.cli import build_program
+from kcoral.tools.cli import MANAGED_ENV, build_program
 
 _OUTPUT_LIMIT_BYTES = 256 * 1024**2
-_MANAGED_ENV = {"CUDA_VISIBLE_DEVICES", "KCORAL_DIR"}
 
 
 def run_shell(
@@ -50,7 +49,7 @@ def run_shell(
     """
     env = dict(env or {})
     for name in env:
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in _MANAGED_ENV:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in MANAGED_ENV:
             raise ValueError(f"invalid or managed environment variable: {name}")
     if bool(fetch) != (out_dir is not None):
         raise ValueError("fetch and out_dir must be used together")

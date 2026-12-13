@@ -11,6 +11,10 @@ import sys
 import tarfile
 from pathlib import Path, PurePosixPath
 
+#: The worker's GPU selection. Without a filesystem sandbox, a request that set
+#: one of these could reach a card the server did not give it.
+VISIBILITY_ENV = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+
 
 def relative_path(name):
     path = PurePosixPath(name)
@@ -59,13 +63,23 @@ def collect_files(workdir, reports, paths):
     return missing
 
 
+def environment(overrides, workdir):
+    env = {**os.environ, **overrides, "KCORAL_DIR": str(workdir)}
+    for name in VISIBILITY_ENV:
+        if name in os.environ:
+            env[name] = os.environ[name]
+        else:
+            env.pop(name, None)
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+    return env
+
+
 def run(archive, tool_run, arguments, overrides, fetch):
     workdir = Path("inputs").absolute()
     reports = Path("outputs").absolute()
     workdir.mkdir()
     unpack_inputs(archive, workdir)
-    env = {**os.environ, **overrides, "KCORAL_DIR": str(workdir)}
-    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+    env = environment(overrides, workdir)
 
     def execute(command, *, create_reports=True):
         if create_reports:

@@ -7,6 +7,8 @@ import ctypes.util
 from functools import cache
 from typing import Any
 
+from kcoral.support import rocm
+
 _NVML_SUCCESS = 0
 _UUID_BUFFER_SIZE = 96  # NVML_DEVICE_UUID_V2_BUFFER_SIZE
 
@@ -92,7 +94,9 @@ def kernel_utilization(gpu_id: int) -> int | None:
     None if NVML cannot tell, which callers must treat as possibly busy.
     """
     api = _nvml_api()
-    return None if api is None else api.kernel_utilization(gpu_id)
+    if api is not None:
+        return api.kernel_utilization(gpu_id)
+    return rocm.kernel_utilization(gpu_id) if rocm.available() else None
 
 
 def uuid_key(value: str | None) -> str | None:
@@ -130,8 +134,15 @@ def _decode_cuda_error(value: bytes | None, fallback: str) -> str:
 
 
 @cache
-def _cuda_error_api() -> _CUDAErrorAPI:
-    """Load the same CUDA runtime torch uses, once per worker process."""
+def _cuda_error_api() -> _CUDAErrorAPI | rocm._HIPErrorAPI:
+    """Load the same CUDA or HIP runtime torch uses, once per worker process."""
+    try:
+        import torch
+
+        if torch.version.hip:
+            return rocm.hip_error_api()
+    except ImportError:
+        pass
     candidates: list[str] = []
     discovered = ctypes.util.find_library("cudart")
     if discovered is not None:

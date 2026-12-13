@@ -17,6 +17,7 @@ __all__ = ["benchmark", "compile_tirx"]
 # Bounded because each cached executable retains a loaded GPU module.
 _COMPILED: OrderedDict[int, Any] = OrderedDict()
 _COMPILED_LIMIT = 32
+_INFINITY_CACHE_BYTES = 256 << 20
 
 
 def compile_tirx(fn: Any, bindings: Any = None) -> Any:
@@ -85,10 +86,13 @@ def benchmark(mod: Any, *rest: Any) -> dict:
     Explicit ``warmup`` and ``repeat`` counts override their respective budgets.
 
     Returns ``latency_ms_median``, ``latency_ms_mean``, ``latency_ms_min`` and
-    ``latency_ms_max``, plus the selected counts, ``flush_l2`` and
-    ``activities_stable``. A span runs from the first to last GPU activity
-    launched by each call; host gaps between those activities are included.
-    Requires PyTorch and cupti-python in the execution environment.
+    ``latency_ms_max``, plus the selected counts, ``flush_l2``,
+    ``activities_stable`` and ``timer``. A span runs from the first to last GPU
+    activity launched by each call; host gaps between those activities are
+    included. Requires PyTorch and cupti-python in the execution environment.
+
+    On ROCm the spans come from stream events instead (``timer="hip_events"``,
+    ``activities_stable=None``), and the flush also covers the Infinity Cache.
     """
     import statistics
 
@@ -106,6 +110,9 @@ def benchmark(mod: Any, *rest: Any) -> dict:
         flush = None
         if flush_l2:
             l2_bytes = torch.cuda.get_device_properties(torch.cuda.current_device()).L2_cache_size
+            if torch.version.hip:
+                # MI300-class cards keep a 256 MiB Infinity Cache behind L2.
+                l2_bytes = max(l2_bytes, _INFINITY_CACHE_BYTES)
             flush = torch.empty(2 * l2_bytes, dtype=torch.int8, device="cuda")
         warmup, repeat = _iteration_counts(call, cfg, flush)
         for _ in range(warmup):
@@ -113,10 +120,16 @@ def benchmark(mod: Any, *rest: Any) -> dict:
                 flush.zero_()
             call()
         torch.cuda.synchronize()
-        times, activities_stable = _time_cupti(call, repeat, flush)
+        if torch.version.hip:
+            times, activities_stable = _time_events(call, repeat, flush), None
+            timer = "hip_events"
+        else:
+            times, activities_stable = _time_cupti(call, repeat, flush)
+            timer = "cupti"
     except RuntimeError as exc:  # a tvm_tirx run error or torch "CUDA error: ..."
         raise ExecutionError("runtime", _short(exc)) from exc
     return {
+        "timer": timer,
         "latency_ms_median": statistics.median(times),
         "latency_ms_mean": statistics.mean(times),
         "latency_ms_min": min(times),
@@ -160,6 +173,27 @@ def _iteration_counts(call: Callable, cfg: dict, flush: Any) -> tuple[int, int]:
     n_warmup = derive(float(cfg.get("warmup_ms", 25))) if warmup is None else max(int(warmup), 1)
     n_repeat = derive(float(cfg.get("repeat_ms", 100))) if repeat is None else max(int(repeat), 1)
     return n_warmup, n_repeat
+
+
+def _time_events(call: Callable, repeat: int, flush: Any) -> list[float]:
+    """Per-call spans (ms) between stream events around one drained call. ROCm has
+    no CUPTI; unlike an activity span, this includes the launch gap before the
+    first kernel."""
+    import torch
+
+    start = torch.cuda.Event(enable_timing=True)
+    end = torch.cuda.Event(enable_timing=True)
+    times = []
+    for _ in range(repeat):
+        if flush is not None:
+            flush.zero_()
+        torch.cuda.synchronize()
+        start.record()
+        call()
+        end.record()
+        end.synchronize()
+        times.append(start.elapsed_time(end))
+    return times
 
 
 def _time_cupti(call: Callable, repeat: int, flush: Any) -> tuple[list[float], bool]:

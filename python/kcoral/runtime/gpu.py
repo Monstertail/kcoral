@@ -134,14 +134,21 @@ class GPURuntime:
     @contextmanager
     def forbid_gpu(self) -> Iterator[None]:
         """Fail the guarded call once it has entered any CUDA runtime or driver API.
-        Best effort: the call is seen from inside, and a child process not at all."""
+        Best effort: the call is seen from inside, and a child process not at all.
+        On ROCm, which has no CUPTI, the call runs unwatched."""
+        missing: ImportError | None = None
         try:
             from cupti import cupti
         except ImportError as exc:
+            missing = exc
+        if missing is not None:
+            if _hip_runtime():
+                yield
+                return
             raise ExecutionError(
                 "unavailable",
                 "verifying a cpu_only function needs cupti-python in the worker environment",
-            ) from exc
+            ) from missing
 
         violation: GPUAccessViolation | None = None
 
@@ -282,6 +289,12 @@ def _warm_up() -> None:
     gc.freeze()
 
 
+def _hip_runtime() -> bool:
+    import torch
+
+    return bool(torch.version.hip)
+
+
 def _require_torch_and_ffi() -> None:
     try:
         import torch  # noqa: F401
@@ -321,6 +334,9 @@ def describe_target() -> dict[str, str]:
     """The compilation target of the visible GPU."""
     import torch
 
+    if torch.version.hip:
+        # gcnArchName carries feature flags, as in "gfx950:sramecc+:xnack-".
+        return {"arch": torch.cuda.get_device_properties(0).gcnArchName.split(":", 1)[0]}
     major, minor = torch.cuda.get_device_capability()
     # Cache the compiler spelling while worker startup is serialized. A later
     # cpu_only compile must not query the CUDA driver after dropping its lease.
@@ -343,6 +359,8 @@ def _describe_versions() -> dict[str, str]:
     versions = {"torch": torch.__version__}
     if torch.version.cuda:
         versions["cuda"] = torch.version.cuda
+    if torch.version.hip:
+        versions["hip"] = torch.version.hip
     for name in ("tvm_tirx", "tvm_ffi", "triton"):
         try:
             versions[name] = __import__(name).__version__

@@ -259,6 +259,7 @@ def test_worker_prepares_before_parent_grants_gpu_initialization(monkeypatch):
             return initialize
 
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "before-test")
+    monkeypatch.setattr("kcoral.runtime.worker.rocm.available", lambda: False)
     monkeypatch.setattr("kcoral.runtime.worker.os.setsid", lambda: None)
     worker_main("GPU-abc123", Connection(), Factory(), max_requests=0)
 

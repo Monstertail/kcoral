@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from kcoral.config import ServerConfig, check_kill_lease_seconds
+from kcoral.support import rocm
 
 _DEFAULTS = ServerConfig()
 
@@ -244,12 +245,14 @@ def server_components():
 def _warn_if_visible_devices_set() -> None:
     """A worker overwrites it with the card ``--gpus`` gave it, so setting it
     here selects nothing and only misleads."""
-    if os.environ.get("CUDA_VISIBLE_DEVICES"):
-        print(
-            "warning: CUDA_VISIBLE_DEVICES is set but does not restrict this server; "
-            "workers are pinned by --gpus (physical GPU ids). Unset it to avoid confusion.",
-            file=sys.stderr,
-        )
+    names = rocm.VISIBILITY_ENV if rocm.available() else ("CUDA_VISIBLE_DEVICES",)
+    for name in names:
+        if os.environ.get(name):
+            print(
+                f"warning: {name} is set but does not restrict this server; "
+                "workers are pinned by --gpus (physical GPU ids). Unset it to avoid confusion.",
+                file=sys.stderr,
+            )
 
 
 # Advanced routed-node options. Rust owns their types, defaults and validation.

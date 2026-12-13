@@ -123,6 +123,7 @@ def test_optional_nsight_installation(monkeypatch, tmp_path, require_bubblewrap,
 @pytest.mark.parametrize("minor, expected", [(6, "/dev/nvidia6"), (None, "/dev/nvidia0")])
 def test_gpu_mount_uses_device_minor_number(monkeypatch, minor, expected):
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(sandboxing.rocm, "available", lambda: False)
     monkeypatch.setattr(sandboxing.nvml, "device_minor_number", lambda gpu: minor)
     original_exists = Path.exists
     monkeypatch.setattr(
@@ -153,6 +154,7 @@ def test_direct_worker_reports_bubblewrap_launch_failure(monkeypatch):
 
 def test_multi_gpu_mounts_include_only_the_assigned_device_minors(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(sandboxing.rocm, "available", lambda: False)
     monkeypatch.setattr(sandboxing.nvml, "device_minor_number", {0: 6, 2: 4}.__getitem__)
     original_exists = Path.exists
     nodes = {f"/dev/nvidia{i}" for i in range(8)}

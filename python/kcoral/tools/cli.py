@@ -13,7 +13,10 @@ from importlib import import_module
 from pathlib import Path
 
 from kcoral.tools import COMMANDS
-from kcoral.tools.runner import relative_path
+from kcoral.tools.runner import VISIBILITY_ENV, relative_path
+
+#: Set by the remote worker; a client may not choose them.
+MANAGED_ENV = frozenset({*VISIBILITY_ENV, "KCORAL_DIR"})
 
 
 def get_tool(name):
@@ -172,7 +175,7 @@ def parse_args(tool, argv, *, validate=None, profiling=False):
         name, separator, value = entry.partition("=")
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             parser.error("environment variable names must be identifiers")
-        if name in {"CUDA_VISIBLE_DEVICES", "KCORAL_DIR"}:
+        if name in MANAGED_ENV:
             parser.error(f"{name} is managed by the remote worker")
         if not separator:
             if name not in os.environ:

@@ -35,6 +35,7 @@ from kcoral.runtime.lease import GPULeases, GPUUnavailable, LeaseClient, NoopLea
 from kcoral.schemas import BlobHandle
 from kcoral.server.events import EventLogger
 from kcoral.support import cuda as nvml
+from kcoral.support import rocm
 from kcoral.support import sandbox as sandboxing
 from kcoral.support.platform import (
     _children,
@@ -201,6 +202,11 @@ def worker_main(
     # Any value the server was launched with selects nothing here, so it goes.
     if device is not None:
         os.environ["CUDA_VISIBLE_DEVICES"] = device
+        if rocm.available():
+            # HIP applies HIP_VISIBLE_DEVICES over CUDA_VISIBLE_DEVICES, and both
+            # over ROCR_VISIBLE_DEVICES; GPU ids are counted with no mask set.
+            os.environ["HIP_VISIBLE_DEVICES"] = device
+            os.environ.pop("ROCR_VISIBLE_DEVICES", None)
         for name in (
             "RANK",
             "WORLD_SIZE",

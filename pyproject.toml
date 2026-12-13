@@ -30,6 +30,15 @@ server = [
   "cupti-python>=13.0.1",
   "flashinfer-python>=0.6.17",
 ]
+# AMD GPUs: torch comes from the ROCm build already installed, and no NVIDIA
+# package applies. TIRx, CuTe DSL and CUPTI-based checks are unavailable.
+server-rocm = [
+  "fastapi>=0.110",
+  "grpcio>=1.66.2",
+  "protobuf>=5.27.2",
+  "uvicorn>=0.29",
+  "apache-tvm-ffi[cpp]==0.1.16",
+]
 
 [project.scripts]
 kcoral = "kcoral.__main__:main"

@@ -21,6 +21,7 @@ from pathlib import Path
 from types import ModuleType
 
 from kcoral.support import cuda as nvml
+from kcoral.support import rocm
 
 WORKSPACE = "/work"
 PRIVATE = ".kcoral"
@@ -189,6 +190,9 @@ class Sandbox:
                 "/lib64",
                 "/sys",
                 "/opt/nvidia/nsight-compute",
+                "/opt/rocm",
+                # ld.so.cache names ROCm's versioned directory, not the symlink.
+                str(Path("/opt/rocm").resolve()),
                 "/etc/ld.so.cache",
                 "/etc/ld.so.conf",
                 "/etc/ld.so.conf.d",
@@ -216,18 +220,26 @@ class Sandbox:
         if gpu_id is not None:
             gpu_ids = (gpu_id,) if isinstance(gpu_id, int) else gpu_id
             devices = []
-            for gpu in gpu_ids:
-                minor = nvml.device_minor_number(gpu)
-                device_number = gpu if minor is None else minor
-                devices.append(Path(f"/dev/nvidia{device_number}"))
-            devices += [
-                Path("/dev/nvidiactl"),
-                Path("/dev/nvidia-uvm"),
-                Path("/dev/nvidia-uvm-tools"),
-            ]
+            if rocm.available():
+                # KFD serves every card; a render node grants access to one.
+                devices.append(rocm.KFD)
+                for gpu in gpu_ids:
+                    minor = rocm.render_minor(gpu)
+                    if minor is not None:
+                        devices.append(rocm.DRI / f"renderD{minor}")
+            else:
+                for gpu in gpu_ids:
+                    minor = nvml.device_minor_number(gpu)
+                    device_number = gpu if minor is None else minor
+                    devices.append(Path(f"/dev/nvidia{device_number}"))
+                devices += [
+                    Path("/dev/nvidiactl"),
+                    Path("/dev/nvidia-uvm"),
+                    Path("/dev/nvidia-uvm-tools"),
+                ]
+                devices.extend(Path("/dev/nvidia-caps").glob("nvidia-cap*"))
             # Bind device nodes individually: a writable host directory here
             # would also permit ordinary files outside the workspace.
-            devices.extend(Path("/dev/nvidia-caps").glob("nvidia-cap*"))
             for path in devices:
                 if path.exists():
                     command += ["--dev-bind", str(path), str(path)]
