@@ -42,6 +42,7 @@ server-rocm = [
 
 [project.scripts]
 kcoral = "kcoral.__main__:main"
+kcoral-gpu-run = "kcoral.tools.gpu_run:main"
 
 [dependency-groups]
 server = ["kcoral[server]"]

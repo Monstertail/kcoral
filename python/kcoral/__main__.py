@@ -12,6 +12,10 @@ def main(argv: list[str] | None = None) -> None:
         from kcoral.tools.cli import run_main
 
         raise SystemExit(run_main(argv[1:]))
+    if argv[:1] == ["gpu-run"]:
+        from kcoral.tools.gpu_run import main as gpu_run_main
+
+        raise SystemExit(gpu_run_main(argv[1:]))
     if argv[:1] == ["server"]:
         from kcoral.server.cli import server_main
 
@@ -32,6 +36,7 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("server", help="start a standalone server or join a Router")
     commands.add_parser("router", help="route requests across compute nodes")
     commands.add_parser("run", help="run a tool on a remote server")
+    commands.add_parser("gpu-run", help="AMDPilot's gpu-run, served by a KCoral Router")
     commands.add_parser("mcp", help="serve the remote tools to a coding agent over MCP")
     parser.parse_args(argv)
     parser.print_help()
