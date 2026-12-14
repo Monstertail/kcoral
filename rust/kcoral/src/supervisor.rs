@@ -455,6 +455,12 @@ fn parse_health(body: Value) -> anyhow::Result<SupervisorStatus> {
         .and_then(Value::as_u64)
         .filter(|count| *count <= worker_count)
         .ok_or_else(|| anyhow::anyhow!("worker status has invalid busy_workers"))?;
+    let lease_capacity = optional_count(object.get("lease_capacity"), "lease_capacity")?;
+    let leases_held = optional_count(object.get("leases_held"), "leases_held")?;
+    let lease_waiters = optional_count(object.get("lease_waiters"), "lease_waiters")?;
+    if leases_held > lease_capacity {
+        anyhow::bail!("worker status has invalid leases_held");
+    }
     Ok(SupervisorStatus {
         server_healthy: true,
         server_instance_id,
@@ -462,7 +468,19 @@ fn parse_health(body: Value) -> anyhow::Result<SupervisorStatus> {
         busy_workers,
         target: required_string_map(object.get("target"), "target")?,
         versions: required_string_map(object.get("versions"), "versions")?,
+        lease_capacity,
+        leases_held,
+        lease_waiters,
         ..SupervisorStatus::default()
+    })
+}
+
+/// A count a server may omit; servers that predate lease reporting send none.
+fn optional_count(value: Option<&Value>, name: &str) -> anyhow::Result<u64> {
+    value.map_or(Ok(0), |value| {
+        value
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("worker status has invalid {name}"))
     })
 }
 
@@ -591,5 +609,43 @@ mod tests {
         assert!(health.server_healthy);
         assert_eq!(health.worker_count, 2);
         assert_eq!(health.busy_workers, 1);
+        assert_eq!(
+            (
+                health.lease_capacity,
+                health.leases_held,
+                health.lease_waiters
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn parses_gpu_lease_load() {
+        let report = |held: u64| {
+            serde_json::json!({
+                "status": "ok",
+                "instance_id": "server-1",
+                "worker_count": 8,
+                "busy_workers": 3,
+                "target": {"arch": "gfx950"},
+                "versions": {"hip": "7.2"},
+                "lease_capacity": 2,
+                "leases_held": held,
+                "lease_waiters": 3,
+            })
+        };
+        let health = parse_health(report(1)).unwrap();
+        assert_eq!(
+            (
+                health.lease_capacity,
+                health.leases_held,
+                health.lease_waiters
+            ),
+            (2, 1, 3)
+        );
+        assert!(parse_health(report(3)).is_err());
+        let mut negative = report(1);
+        negative["lease_waiters"] = serde_json::json!(-1);
+        assert!(parse_health(negative).is_err());
     }
 }

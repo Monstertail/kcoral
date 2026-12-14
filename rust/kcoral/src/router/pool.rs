@@ -30,12 +30,21 @@ pub struct RouterConfig {
     pub max_queued_requests: usize,
     pub max_request_bytes: u64,
     pub node_token: Option<String>,
+    /// Requests that may wait for each GPU of a node that reports its leases; more
+    /// stay queued here for a node with a free GPU. None routes by idle workers alone.
+    pub max_lease_waiters_per_gpu: Option<f64>,
 }
 
 impl RouterConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
         if self.status_check_interval.is_zero() || self.max_status_age.is_zero() {
             anyhow::bail!("status intervals must be positive");
+        }
+        if self
+            .max_lease_waiters_per_gpu
+            .is_some_and(|limit| !limit.is_finite() || limit < 0.0)
+        {
+            anyhow::bail!("lease waiters per GPU must be a nonnegative number");
         }
         if self.unhealthy_threshold == 0 || self.recovery_threshold == 0 {
             anyhow::bail!("health thresholds must be positive");
@@ -98,6 +107,13 @@ struct Node {
 
     worker_count: u64,
     busy_workers: u64,
+    lease_capacity: u64,
+    leases_held: u64,
+    lease_waiters: u64,
+    // Requests sent to and finished on this node since its last report, which
+    // the next report accounts for.
+    dispatched_since_status: u64,
+    finished_since_status: u64,
 
     in_flight: u64,
     last_selected: u64,
@@ -119,14 +135,47 @@ impl Node {
         self.in_flight.max(self.busy_workers)
     }
 
-    fn available_capacity(&self, now: Instant) -> u64 {
+    fn available_capacity(&self, now: Instant, max_lease_waiters_per_gpu: Option<f64>) -> u64 {
         if self.status != NodeStatus::Ready
             || self.control_connection_id.is_none()
             || self.saturated_until.is_some_and(|deadline| deadline > now)
         {
             return 0;
         }
-        self.idle_slots.len().try_into().unwrap_or(u64::MAX)
+        let slots = self.idle_slots.len().try_into().unwrap_or(u64::MAX);
+        self.lease_headroom(max_lease_waiters_per_gpu)
+            .map_or(slots, |headroom| slots.min(headroom))
+    }
+
+    /// Requests this node can take before more than the allowed number would wait
+    /// for each of its GPUs; None when routing ignores leases or the node reports none.
+    ///
+    /// A request finished since the last report is assumed to have freed its GPU,
+    /// so a waiting request goes out without waiting for the next report.
+    fn lease_headroom(&self, max_lease_waiters_per_gpu: Option<f64>) -> Option<u64> {
+        let per_gpu = max_lease_waiters_per_gpu?;
+        if self.lease_capacity == 0 {
+            return None;
+        }
+        let allowed_waiters = (per_gpu * self.lease_capacity as f64).floor() as u64;
+        let room = self
+            .lease_capacity
+            .saturating_sub(self.leases_held)
+            .saturating_add(allowed_waiters)
+            .saturating_add(self.finished_since_status);
+        Some(
+            room.saturating_sub(
+                self.lease_waiters
+                    .saturating_add(self.dispatched_since_status),
+            ),
+        )
+    }
+
+    fn lease_load(&self) -> u64 {
+        self.leases_held
+            .saturating_add(self.lease_waiters)
+            .saturating_add(self.dispatched_since_status)
+            .saturating_sub(self.finished_since_status)
     }
 }
 
@@ -400,7 +449,9 @@ impl NodePool {
         slot.disconnect(reason);
         let mut state = self.inner.state.lock().await;
         if let Some(index) = state.node_indices.get(&slot.node_id).copied() {
-            state.nodes[index].in_flight = state.nodes[index].in_flight.saturating_sub(1);
+            let node = &mut state.nodes[index];
+            node.in_flight = node.in_flight.saturating_sub(1);
+            node.finished_since_status = node.finished_since_status.saturating_add(1);
         }
         drop(state);
         self.inner.notify.notify_waiters();
@@ -424,11 +475,12 @@ impl NodePool {
             return None;
         }
         let now = Instant::now();
+        let lease_limit = self.inner.config.max_lease_waiters_per_gpu;
         let candidates = state
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, node)| node.available_capacity(now) > 0)
+            .filter(|(_, node)| node.available_capacity(now, lease_limit) > 0)
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
         if candidates.is_empty() {
@@ -441,13 +493,15 @@ impl NodePool {
                 .copied()
                 .find(|index| state.nodes[*index].name == token)
         });
-        let selected = preferred_index.unwrap_or_else(|| choose_power_of_two(&state, &candidates));
+        let selected = preferred_index
+            .unwrap_or_else(|| choose_power_of_two(&state, &candidates, lease_limit.is_some()));
         state.selection_sequence = state.selection_sequence.wrapping_add(1);
         let sequence = state.selection_sequence;
         let node = &mut state.nodes[selected];
         let slot_id = node.idle_slots.pop_front()?;
         let slot = node.slots.get(&slot_id)?.clone();
         node.in_flight = node.in_flight.saturating_add(1);
+        node.dispatched_since_status = node.dispatched_since_status.saturating_add(1);
         node.last_selected = sequence;
         Some(SlotGuard {
             pool: self.clone(),
@@ -505,6 +559,7 @@ impl NodePool {
         };
         let node = &mut state.nodes[index];
         node.in_flight = node.in_flight.saturating_sub(1);
+        node.finished_since_status = node.finished_since_status.saturating_add(1);
         let still_registered = node
             .slots
             .get(&slot.slot_id)
@@ -651,7 +706,10 @@ impl NodePool {
                 "in_flight": node.in_flight,
                 "capacity": node.worker_count,
                 "connected_data_slots": node.slots.len(),
-                "available_capacity": node.available_capacity(now),
+                "available_capacity": node.available_capacity(now, self.inner.config.max_lease_waiters_per_gpu),
+                "lease_capacity": node.lease_capacity,
+                "leases_held": node.leases_held,
+                "lease_waiters": node.lease_waiters,
                 "consecutive_failures": node.consecutive_failures,
                 "recovery_successes": node.recovery_successes,
                 "last_probe_ok": node.last_success.is_some_and(|last| now.duration_since(last) <= self.inner.config.max_status_age),
@@ -687,7 +745,7 @@ fn nullable_string(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
-fn choose_power_of_two(state: &PoolState, candidates: &[usize]) -> usize {
+fn choose_power_of_two(state: &PoolState, candidates: &[usize], lease_routing: bool) -> usize {
     if candidates.len() == 1 {
         return candidates[0];
     }
@@ -699,7 +757,13 @@ fn choose_power_of_two(state: &PoolState, candidates: &[usize]) -> usize {
     let second = candidates[second_position];
     let first_node = &state.nodes[first];
     let second_node = &state.nodes[second];
-    let order = compare_load(first_node, second_node)
+    let lease_order = if lease_routing {
+        compare_lease_load(first_node, second_node)
+    } else {
+        Ordering::Equal
+    };
+    let order = lease_order
+        .then_with(|| compare_load(first_node, second_node))
         .then_with(|| first_node.last_selected.cmp(&second_node.last_selected));
     if order.is_gt() {
         second
@@ -713,6 +777,15 @@ fn compare_load(first: &Node, second: &Node) -> Ordering {
     let second_capacity = second.worker_count.max(1) as u128;
     ((first.estimated_used() as u128) * second_capacity)
         .cmp(&((second.estimated_used() as u128) * first_capacity))
+}
+
+/// Leased and requested GPUs per usable GPU; nodes that report no leases tie.
+fn compare_lease_load(first: &Node, second: &Node) -> Ordering {
+    if first.lease_capacity == 0 || second.lease_capacity == 0 {
+        return Ordering::Equal;
+    }
+    ((first.lease_load() as u128) * (second.lease_capacity as u128))
+        .cmp(&((second.lease_load() as u128) * (first.lease_capacity as u128)))
 }
 
 fn validate_report(response: &SupervisorStatus, max_health_age: Duration) -> anyhow::Result<()> {
@@ -754,6 +827,11 @@ fn apply_success(
 
     node.worker_count = value.worker_count;
     node.busy_workers = value.busy_workers;
+    node.lease_capacity = value.lease_capacity;
+    node.leases_held = value.leases_held;
+    node.lease_waiters = value.lease_waiters;
+    node.dispatched_since_status = 0;
+    node.finished_since_status = 0;
 
     node.last_success = Some(Instant::now());
     node.last_error.clear();
@@ -839,6 +917,7 @@ mod tests {
             max_queued_requests: 1,
             max_request_bytes: 1024,
             node_token: None,
+            max_lease_waiters_per_gpu: None,
         }
     }
 
@@ -863,6 +942,9 @@ mod tests {
             versions: [("cuda".to_string(), "13.0".to_string())].into(),
             last_error: String::new(),
             health_age_millis: 0,
+            lease_capacity: 0,
+            leases_held: 0,
+            lease_waiters: 0,
         }
     }
 
@@ -1219,5 +1301,151 @@ mod tests {
         .unwrap();
         assert!(busy.closed.borrow().is_some());
         assert_eq!(busy.close_status().message(), "client_disconnected");
+    }
+
+    /// A report from `node` with (usable, held, requested) GPU leases.
+    fn lease_status(node: &str, leases: (u64, u64, u64)) -> SupervisorStatus {
+        SupervisorStatus {
+            node_id: node.to_string(),
+            worker_count: 4,
+            lease_capacity: leases.0,
+            leases_held: leases.1,
+            lease_waiters: leases.2,
+            ..status("one", true, "gfx950")
+        }
+    }
+
+    async fn lease_node(pool: &NodePool, node: &str, leases: (u64, u64, u64), slots: usize) {
+        pool.record_status(None, node, lease_status(node, leases))
+            .await
+            .unwrap();
+        for index in 0..slots {
+            let (outgoing, _rx) = mpsc::channel(2);
+            let (_tx, incoming) = mpsc::channel(2);
+            pool.register_slot(Arc::new(Slot {
+                node_id: node.into(),
+                server_instance_id: "server-one".into(),
+                slot_id: format!("slot-{index}"),
+                connection_id: format!("{node}-{index}"),
+                closed: tokio::sync::watch::channel(None).0,
+                outgoing,
+                incoming: Mutex::new(incoming),
+            }))
+            .await
+            .unwrap();
+        }
+    }
+
+    fn lease_config(per_gpu: f64) -> RouterConfig {
+        RouterConfig {
+            max_lease_waiters_per_gpu: Some(per_gpu),
+            max_queued_requests: 4,
+            queue_wait_timeout: Duration::from_secs(5),
+            ..config()
+        }
+    }
+
+    #[tokio::test]
+    async fn lease_routing_holds_requests_until_a_node_has_a_gpu_for_them() {
+        let pool = NodePool::new(lease_config(0.0)).unwrap();
+        lease_node(&pool, "busy", (1, 1, 1), 4).await;
+        lease_node(&pool, "free", (1, 0, 0), 4).await;
+        let first = pool.acquire(None, "first").await.unwrap();
+        assert_eq!(first.node_id, "free");
+
+        // Both GPUs are spoken for, so the next request waits here despite idle workers.
+        let queued_pool = pool.clone();
+        let queued = tokio::spawn(async move { queued_pool.acquire(None, "queued").await });
+        while pool.snapshot().await["queue_length"] != 1 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!queued.is_finished());
+        pool.record_status(Some("busy"), "busy", lease_status("busy", (1, 0, 0)))
+            .await
+            .unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(1), queued)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.node_id, "busy");
+        first.finish().await;
+        second.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_finished_request_frees_its_gpu_before_the_next_report() {
+        let pool = NodePool::new(lease_config(0.0)).unwrap();
+        lease_node(&pool, "node", (1, 0, 0), 2).await;
+        let first = pool.try_acquire(None, "first").await.unwrap();
+        assert!(pool.try_acquire(None, "blocked").await.is_none());
+        first.finish().await;
+        let second = pool.try_acquire(None, "second").await;
+        assert!(
+            second.is_some(),
+            "the finished request's GPU stayed reserved"
+        );
+        second.unwrap().finish().await;
+    }
+
+    #[tokio::test]
+    async fn without_a_lease_limit_any_idle_worker_takes_a_request() {
+        let pool = NodePool::new(config()).unwrap();
+        lease_node(&pool, "node", (1, 1, 5), 1).await;
+        let guard = pool.try_acquire(None, "request").await;
+        assert!(guard.is_some());
+        guard.unwrap().finish().await;
+    }
+
+    #[tokio::test]
+    async fn lease_routing_prefers_the_node_with_less_lease_load() {
+        let pool = NodePool::new(lease_config(1.0)).unwrap();
+        lease_node(&pool, "loaded", (2, 2, 1), 4).await;
+        lease_node(&pool, "light", (2, 1, 0), 4).await;
+        for _ in 0..10 {
+            let guard = pool.try_acquire(None, "request").await.unwrap();
+            assert_eq!(guard.node_id, "light");
+            guard.finish().await;
+        }
+    }
+
+    #[test]
+    fn lease_headroom_counts_free_gpus_allowed_waiters_and_recent_changes() {
+        let mut node = Node::new("node".into());
+        node.lease_capacity = 2;
+        node.leases_held = 2;
+        node.lease_waiters = 1;
+        assert_eq!(node.lease_headroom(None), None);
+        assert_eq!(node.lease_headroom(Some(0.0)), Some(0));
+        assert_eq!(node.lease_headroom(Some(1.0)), Some(1));
+        node.dispatched_since_status = 1;
+        assert_eq!(node.lease_headroom(Some(1.0)), Some(0));
+        node.finished_since_status = 2;
+        assert_eq!(node.lease_headroom(Some(1.0)), Some(2));
+        node.lease_capacity = 0;
+        assert_eq!(node.lease_headroom(Some(1.0)), None);
+    }
+
+    #[test]
+    fn compares_lease_load_per_usable_gpu() {
+        let mut busy = Node::new("busy".into());
+        busy.lease_capacity = 2;
+        busy.leases_held = 2;
+        busy.lease_waiters = 2;
+        let mut idle = Node::new("idle".into());
+        idle.lease_capacity = 4;
+        idle.leases_held = 1;
+        assert_eq!(compare_lease_load(&busy, &idle), Ordering::Greater);
+        assert_eq!(compare_lease_load(&idle, &busy), Ordering::Less);
+        let unreported = Node::new("cpu".into());
+        assert_eq!(compare_lease_load(&busy, &unreported), Ordering::Equal);
+    }
+
+    #[test]
+    fn rejects_invalid_lease_limits() {
+        for limit in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(lease_config(limit).validate().is_err());
+        }
+        assert!(lease_config(0.5).validate().is_ok());
     }
 }

@@ -508,11 +508,12 @@ class WorkerPool:
             }
 
     def worker_status(self) -> dict[str, int]:
-        """Read worker occupancy for the supervisor."""
+        """Read worker occupancy and GPU lease load for the supervisor."""
         idle_ids, _ = self._idle.snapshot()
         return {
             "worker_count": len(self._workers),
             "busy_workers": len(self._workers) - len(idle_ids),
+            **self._leases.snapshot(),
         }
 
     def target(self) -> dict[str, str]:

@@ -97,6 +97,23 @@ Nodes sharing a Router must have matching GPU targets and runtime versions;
 incompatible nodes cannot receive work. Use separate Routers for different GPU
 architectures or runtime environments.
 
+### Route by GPU leases
+
+By default the Router sends a request to any node with an idle worker. With
+several workers per GPU, a node accepts more requests than it has GPUs, and
+those requests wait there for a GPU even while another node's GPUs are idle.
+
+`--max-lease-waiters-per-gpu N` routes by GPU leases instead. Each node reports
+how many of its GPUs are leased and how many GPUs its waiting requests ask for.
+The Router sends a node a request only while the node's free GPUs plus `N`
+waiting requests per GPU cover the requests already waiting there, and among
+such nodes prefers the one with the least lease load per GPU. Other requests
+wait in the Router's queue until a node has room. With `0`, a request goes out
+only to a free GPU; `1` lets one request per GPU prepare or compile while that
+GPU is busy. Nodes report every `--health-interval-seconds`; between reports
+the Router counts the requests it has sent to and finished on each node. CPU
+nodes, and nodes whose servers do not report leases, are routed by idle workers.
+
 For durable job submission, polling, and storage settings, see the
 [Async API](../client-guide/async-api.md).
 
@@ -156,6 +173,7 @@ For the token, an explicit `--node-token` overrides `KCORAL_NODE_TOKEN`.
 | `--recovery-threshold` | `2` | Successful observations before a failed node returns |
 | `--queue-wait-timeout-seconds` | `1800` | Maximum wait for capacity |
 | `--max-queued-requests` | `1024` | Bound on requests waiting for capacity |
+| `--max-lease-waiters-per-gpu` | Unset | Route by GPU leases; see [Route by GPU leases](#route-by-gpu-leases) |
 | `--node-retention-seconds` | `600` | Retention of disconnected, unused node records |
 | `--max-request-bytes` | `268435456` (256 MiB) | Maximum accepted request body size, in bytes |
 | `--node-token` | No token, or `KCORAL_NODE_TOKEN` | Authenticate node connections |

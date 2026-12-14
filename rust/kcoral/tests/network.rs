@@ -50,6 +50,7 @@ async fn start_router(max_queued_requests: usize, token: Option<&str>) -> Runnin
         max_queued_requests,
         max_request_bytes: 8 * 1024 * 1024,
         node_token: token.map(str::to_string),
+        max_lease_waiters_per_gpu: None,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -190,6 +191,9 @@ fn status(node_id: &str, healthy: bool, workers: u64) -> SupervisorStatus {
         versions: [("cuda".to_string(), "13.0".to_string())].into(),
         last_error: String::new(),
         health_age_millis: 0,
+        lease_capacity: 0,
+        leases_held: 0,
+        lease_waiters: 0,
     }
 }
 

@@ -116,6 +116,9 @@ class NoopLeases:
     def depth(self, gpu_id: None) -> int:
         return 0
 
+    def snapshot(self) -> dict[str, int]:
+        return {"lease_capacity": 0, "leases_held": 0, "lease_waiters": 0}
+
     def request_at(self, gpu_id: None, timestamp_ns: int) -> str | None:
         return None
 
@@ -328,6 +331,20 @@ class GPULeases:
             return sum(
                 entry.gpu_ids is None or gpu_id in entry.gpu_ids for entry in self._waiters
             ) + (self._holder[gpu_id] is not None)
+
+    def snapshot(self) -> dict[str, int]:
+        """Lease load in GPUs, for the router: devices a request can still lease,
+        how many of them are leased, and how many the waiting requests ask for."""
+        with self._lock:
+            usable = [gpu for gpu in self._holder if gpu not in self._unavailable]
+            return {
+                "lease_capacity": len(usable),
+                "leases_held": sum(self._holder[gpu] is not None for gpu in usable),
+                "lease_waiters": sum(
+                    entry.count if entry.gpu_ids is None else len(entry.gpu_ids)
+                    for entry in self._waiters
+                ),
+            }
 
     def request_at(self, gpu_id: int, timestamp_ns: int) -> str | None:
         with self._lock:

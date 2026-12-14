@@ -490,13 +490,14 @@ def test_load_during_background_worker_replacement(monkeypatch):
             "requests_in_progress": 0,
             "requests_waiting": 0,
         }
-        assert pool.worker_status() == {"worker_count": 1, "busy_workers": 1}
+        no_leases = {"lease_capacity": 0, "leases_held": 0, "lease_waiters": 0}
+        assert pool.worker_status() == {"worker_count": 1, "busy_workers": 1, **no_leases}
         release.set()
         deadline = time.monotonic() + 5
         while pool.load()["request_capacity"] != 1:
             assert time.monotonic() < deadline
             time.sleep(0.01)
-        assert pool.worker_status() == {"worker_count": 1, "busy_workers": 0}
+        assert pool.worker_status() == {"worker_count": 1, "busy_workers": 0, **no_leases}
     finally:
         release.set()
         pool.shutdown()

@@ -24,6 +24,10 @@ message SupervisorStatus {
   map<string, string> versions = 12; // Runtime versions used for compatibility.
   string last_error = 13;
   uint64 health_age_millis = 14; // Age of the local probe, not router receipt time.
+  // GPU leases, counted in GPUs; all zero for a CPU server or one that does not report them.
+  uint64 lease_capacity = 15; // GPUs a request can lease (quarantined GPUs excluded).
+  uint64 leases_held = 16;
+  uint64 lease_waiters = 17; // GPUs that waiting requests ask for.
 }
 
 // Successful supervisor registration; failures use a gRPC error status.

@@ -77,6 +77,28 @@ def test_abandoning_the_holder_hands_the_gpu_to_the_next_waiter():
     assert leases.depth(0) == 0
 
 
+def test_snapshot_counts_leases_and_waiting_demand_in_gpus():
+    """What the router reads to keep requests off a node whose GPUs are all spoken for."""
+    leases = GPULeases([0, 1, 2])
+    assert leases.snapshot() == {"lease_capacity": 3, "leases_held": 0, "lease_waiters": 0}
+    leases.acquire(0, "holder")
+    leases.quarantine((2,))
+    pair = threading.Thread(target=lambda: leases.acquire_count(2, "pair"), daemon=True)
+    pair.start()
+    until(lambda: leases.depth(1) == 1)
+    pinned = threading.Thread(target=lambda: leases.acquire(0, "pinned"), daemon=True)
+    pinned.start()
+    until(lambda: leases.depth(0) == 3)
+    assert leases.snapshot() == {"lease_capacity": 2, "leases_held": 1, "lease_waiters": 3}
+    leases.release(0, "holder")
+    pair.join(timeout=2)
+    assert leases.snapshot() == {"lease_capacity": 2, "leases_held": 2, "lease_waiters": 1}
+    leases.release_many((0, 1), "pair")
+    pinned.join(timeout=2)
+    assert leases.snapshot() == {"lease_capacity": 2, "leases_held": 1, "lease_waiters": 0}
+    leases.release(0, "pinned")
+
+
 def test_request_at_names_the_request_that_held_the_gpu_then():
     """What the pool asks when a worker reports a cpu_only function touching the
     GPU: whose measurement might it have disturbed?"""

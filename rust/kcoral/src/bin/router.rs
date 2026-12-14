@@ -38,6 +38,10 @@ struct Args {
     max_request_bytes: u64,
     #[arg(long, env = "KCORAL_NODE_TOKEN", hide_env_values = true)]
     node_token: Option<String>,
+    /// Route by GPU leases: send a node no more requests than its free GPUs plus this many
+    /// waiting per GPU, and queue the rest here. Unset routes by idle workers alone.
+    #[arg(long)]
+    max_lease_waiters_per_gpu: Option<f64>,
     /// Enable durable /jobs APIs using this directory (one router per directory).
     #[arg(long)]
     job_dir: Option<PathBuf>,
@@ -70,6 +74,7 @@ async fn main() -> anyhow::Result<()> {
         max_queued_requests: args.max_queued_requests,
         max_request_bytes: args.max_request_bytes,
         node_token: args.node_token,
+        max_lease_waiters_per_gpu: args.max_lease_waiters_per_gpu,
     };
     let pool = NodePool::new(config)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
