@@ -30,6 +30,8 @@ pub struct RouterConfig {
     pub max_queued_requests: usize,
     pub max_request_bytes: u64,
     pub node_token: Option<String>,
+    /// Bearer token clients must present to /execute and /jobs; None accepts every client.
+    pub client_token: Option<String>,
     /// Requests that may wait for each GPU of a node that reports its leases; more
     /// stay queued here for a node with a free GPU. None routes by idle workers alone.
     pub max_lease_waiters_per_gpu: Option<f64>,
@@ -57,6 +59,9 @@ impl RouterConfig {
         }
         if self.node_token.as_deref() == Some("") {
             anyhow::bail!("node token cannot be empty");
+        }
+        if self.client_token.as_deref() == Some("") {
+            anyhow::bail!("client token cannot be empty");
         }
         Ok(())
     }
@@ -232,6 +237,10 @@ impl NodePool {
 
     pub(super) fn node_token(&self) -> Option<&str> {
         self.inner.config.node_token.as_deref()
+    }
+
+    pub(super) fn client_token(&self) -> Option<&str> {
+        self.inner.config.client_token.as_deref()
     }
 
     pub fn begin_shutdown(&self) {
@@ -917,6 +926,7 @@ mod tests {
             max_queued_requests: 1,
             max_request_bytes: 1024,
             node_token: None,
+            client_token: None,
             max_lease_waiters_per_gpu: None,
         }
     }

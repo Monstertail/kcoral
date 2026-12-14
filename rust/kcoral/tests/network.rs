@@ -40,6 +40,14 @@ impl RunningRouter {
 }
 
 async fn start_router(max_queued_requests: usize, token: Option<&str>) -> RunningRouter {
+    start_router_with(max_queued_requests, token, None).await
+}
+
+async fn start_router_with(
+    max_queued_requests: usize,
+    token: Option<&str>,
+    client_token: Option<&str>,
+) -> RunningRouter {
     let pool = NodePool::new(RouterConfig {
         status_check_interval: Duration::from_millis(20),
         max_status_age: Duration::from_secs(5),
@@ -50,6 +58,7 @@ async fn start_router(max_queued_requests: usize, token: Option<&str>) -> Runnin
         max_queued_requests,
         max_request_bytes: 8 * 1024 * 1024,
         node_token: token.map(str::to_string),
+        client_token: client_token.map(str::to_string),
         max_lease_waiters_per_gpu: None,
     })
     .unwrap();
@@ -80,6 +89,7 @@ struct FakeNodeState {
     stream_forever: AtomicBool,
     gate: Mutex<Option<Arc<Notify>>>,
     bodies: Mutex<Vec<Vec<u8>>>,
+    header_names: Mutex<Vec<Vec<u8>>>,
 }
 
 struct RunningNode {
@@ -217,6 +227,11 @@ async fn run_fake_slot(
             Some(Payload::End(_)) => {
                 state.requests.fetch_add(1, Ordering::AcqRel);
                 state.bodies.lock().await.push(body.clone());
+                state
+                    .header_names
+                    .lock()
+                    .await
+                    .extend(request_headers.iter().map(|header| header.name.clone()));
                 if state.fail_next.swap(false, Ordering::AcqRel) {
                     return;
                 }
@@ -289,6 +304,42 @@ async fn wait_ready(router_url: &str) {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn client_token_guards_execution_and_stays_at_the_router() {
+    let router = start_router_with(8, None, Some("client-secret")).await;
+    let node = start_node(&router.url, "gpu-a", 1, None).await;
+    // Health stays open: waiting for it needs no token.
+    wait_ready(&router.url).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/execute", router.url);
+    let missing = client.post(&url).body("payload").send().await.unwrap();
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(missing.headers()["www-authenticate"], "Bearer");
+    let wrong = client
+        .post(&url)
+        .bearer_auth("other")
+        .body("payload")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(node.state.requests.load(Ordering::Acquire), 0);
+    let accepted = client
+        .post(&url)
+        .bearer_auth("client-secret")
+        .body("payload")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(accepted.bytes().await.unwrap(), "payload");
+    let names = node.state.header_names.lock().await.clone();
+    assert!(!names.is_empty());
+    assert!(!names.iter().any(|name| name == b"authorization"));
+    node.abort();
+    router.stop().await;
 }
 
 #[tokio::test]

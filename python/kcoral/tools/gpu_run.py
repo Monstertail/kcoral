@@ -17,7 +17,8 @@ or server at ``KCORAL_URL`` instead of the node's Fleet Daemon:
 - The job's directory is ``KCORAL_GPU_RUN_ROOT``, else the nearest ancestor
   holding ``.runs/``, else the working directory.
 - Requests are scheduled under ``KCORAL_CLIENT``, else ``JOB_ID``, else the host
-  name, so a ``--lease-policy fair`` server takes turns between jobs.
+  name, so a ``--lease-policy fair`` server takes turns between jobs, and carry
+  ``KCORAL_CLIENT_TOKEN`` for a pool that requires a client token.
 
 Exit codes: the command's; 124 when the queue deadline or its time limit passed;
 125 when it never ran; 70 when it ran but its files did not come back; 1 when
@@ -401,7 +402,11 @@ def _call(root, cwd, command, gpus, timeout, environ, finish):
         return finish(EXIT_NOT_RUN, f"cannot send the job's files: {exc}")
     program = build_program(archive, command, cwd, exclude)
     try:
-        with Client(environ["KCORAL_URL"], client=client_name(environ)) as client:
+        with Client(
+            environ["KCORAL_URL"],
+            client=client_name(environ),
+            token=environ.get("KCORAL_CLIENT_TOKEN") or None,
+        ) as client:
             result = client.execute(
                 program,
                 timeout_seconds=min(timeout or DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S),

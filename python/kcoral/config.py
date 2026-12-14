@@ -63,6 +63,9 @@ class ServerConfig:
     router_endpoint: str | None = None  # enables outbound gRPC data slots
     node_id: str | None = None
     node_token: str | None = None
+    # Bearer token a direct POST /execute must carry; requests through the Router's
+    # outbound slots were checked there. None accepts every client.
+    client_token: str | None = None
 
 
 def check_kill_lease_seconds(

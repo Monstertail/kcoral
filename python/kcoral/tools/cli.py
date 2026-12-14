@@ -107,7 +107,7 @@ def validate_connection_args(parser, args):
 def execute(args, program):
     from kcoral.client import Client
 
-    with Client(args.url) as client:
+    with Client(args.url, token=os.environ.get("KCORAL_CLIENT_TOKEN") or None) as client:
         result = client.execute(
             program, timeout_seconds=args.timeout, output_limit_bytes=args.output_limit_bytes
         )

@@ -44,6 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="node bearer token; prefer KCORAL_NODE_TOKEN over this command-line flag",
     )
     parser.add_argument(
+        "--client-token",
+        default=os.environ.get("KCORAL_CLIENT_TOKEN") or None,
+        help="bearer token direct POST /execute requests must present; prefer "
+        "KCORAL_CLIENT_TOKEN over this command-line flag",
+    )
+    parser.add_argument(
         "--device",
         choices=("cpu", "gpu"),
         default=os.environ.get("KCORAL_SERVER_DEVICE", _DEFAULTS.device),
@@ -177,6 +183,8 @@ def config_from_args(args: argparse.Namespace) -> ServerConfig:
         raise SystemExit("--disk-cache-capacity-mbytes must be non-negative")
     if bool(args.router_endpoint) != bool(args.node_id):
         raise SystemExit("--router and --node-id must be configured together")
+    if args.client_token == "":
+        raise SystemExit("--client-token cannot be empty")
     if args.sandbox_readonly_path and args.sandbox == "none":
         raise SystemExit("--sandbox-readonly-path requires --sandbox bubblewrap")
     try:
@@ -212,6 +220,7 @@ def config_from_args(args: argparse.Namespace) -> ServerConfig:
         router_endpoint=args.router_endpoint,
         node_id=args.node_id,
         node_token=args.node_token,
+        client_token=args.client_token,
     )
 
 
@@ -322,7 +331,7 @@ def server_parser() -> argparse.ArgumentParser:
 def _python_arguments(argv: list[str]) -> list[str]:
     """Remove launcher options while preserving the original Python server arguments."""
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    for name in ("router", "node-id", "node-token"):
+    for name in ("router", "node-id", "node-token", "client-token"):
         parser.add_argument("--" + name)
     _add_supervisor_options(parser)
     _, arguments = parser.parse_known_args(argv)
@@ -367,6 +376,8 @@ def server_main(argv: list[str]) -> None:
         env.pop(name, None)
     if args.node_token is not None:
         env["KCORAL_NODE_TOKEN"] = args.node_token
+    if args.client_token is not None:
+        env["KCORAL_CLIENT_TOKEN"] = args.client_token
     node_args += ["--", sys.executable, "-m", "kcoral.server.cli", *worker_args]
     exec_native_binary("kcoral-node", node_args, env=env)
 

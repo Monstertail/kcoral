@@ -332,7 +332,8 @@ class TunnelManager:
             "headers": headers,
             "client": ("outbound-tunnel", 0),
             "server": ("kcoral", 0),
-            "state": {},
+            # The Router authenticated the client and does not forward its token.
+            "state": {"kcoral_tunnel": True},
         }
         await self._app(scope, receive, send)
         if not response_finished:

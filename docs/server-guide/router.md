@@ -87,6 +87,13 @@ and the server directly.
   same value on the Router and each node before launching them, or pass `--node-token` on both commands. The Router then
   rejects node connections with a missing or incorrect token. This check does
   not authenticate clients or encrypt traffic.
+- The Router can also require a client token, so that only callers holding it
+  can run programs. Set `KCORAL_CLIENT_TOKEN` (or pass `--client-token`) on the
+  Router, and the same variable for clients: `Client(url, token=...)`, `kcoral
+  run`, `kcoral gpu-run` and `kcoral mcp` send it as `Authorization: Bearer`.
+  The Router then answers `/execute` and `/jobs` requests without it with HTTP
+  401, and does not forward the token to nodes; `/health` stays open. Traffic is
+  still not encrypted.
 
 To use separate machines, start the Router with `--host 0.0.0.0` on a host
 reachable over your trusted network. Replace `127.0.0.1` in node and client URLs
@@ -177,6 +184,7 @@ For the token, an explicit `--node-token` overrides `KCORAL_NODE_TOKEN`.
 | `--node-retention-seconds` | `600` | Retention of disconnected, unused node records |
 | `--max-request-bytes` | `268435456` (256 MiB) | Maximum accepted request body size, in bytes |
 | `--node-token` | No token, or `KCORAL_NODE_TOKEN` | Authenticate node connections |
+| `--client-token` | No token, or `KCORAL_CLIENT_TOKEN` | Bearer token `/execute` and `/jobs` require |
 
 ### Node connection and supervisor options
 
@@ -189,6 +197,7 @@ Explicit command-line options take precedence over environment variables.
 | `--router` | Disabled | `KCORAL_ROUTER_ENDPOINT` | Router HTTP(S) origin |
 | `--node-id` | Unset; required with `--router` | `KCORAL_NODE_ID` | Stable identifier for this node |
 | `--node-token` | No token | `KCORAL_NODE_TOKEN` | Bearer token for node connections |
+| `--client-token` | No token | `KCORAL_CLIENT_TOKEN` | Bearer token a direct `POST /execute` to this server must carry; requests through the Router were checked there |
 
 The following advanced options control the supervisor's health checks and
 restart behavior. They require `--router` and are omitted from

@@ -18,6 +18,7 @@ from support.runtime import fake_runtime_factory
 
 from kcoral import Client, Program
 from kcoral.config import ServerConfig
+from kcoral.errors import KCoralError
 from kcoral.server._generated import kcoral_gateway_pb2 as pb
 from kcoral.server._generated import kcoral_gateway_pb2_grpc as rpc
 from kcoral.server.app import HealthResponse, create_app
@@ -520,6 +521,37 @@ async def _cancel_reason(tmp_path, failure):
                 assert f'finish_reason="{failure}"' in lines[0]
             finally:
                 await manager.close()
+
+
+def test_client_token_is_checked_at_the_router_and_not_forwarded(tmp_path):
+    asyncio.run(_client_token(tmp_path))
+
+
+async def _client_token(tmp_path):
+    options = ("--client-token", "router-secret")
+    async with (
+        running_router(tmp_path, *options) as url,
+        running_app(url, "node-a", tmp_path / "node-a", client_token="node-only") as app,
+    ):
+        await ready_nodes(url, 1)
+        program = Program()
+        module = program.upload(id="m", kind="module", source="def seven():\n    return 7\n")
+        seven = program.get_function(id="seven", module=module, name="seven")
+        program.return_(key="value", value=program.run(id="value", fn=seven))
+
+        def execute(token):
+            with Client(url, token=token) as client:
+                return client.execute(program)
+
+        for token in (None, "wrong"):
+            with pytest.raises(KCoralError) as refused:
+                await asyncio.to_thread(execute, token)
+            assert (refused.value.status_code, refused.value.kind) == (401, "unauthorized")
+        # The node's own token differs: a routed request reaches it only through its slot.
+        result = await asyncio.wait_for(asyncio.to_thread(execute, "router-secret"), 10)
+        assert result.results["value"] == 7
+        events = (app.state.events.run_dir / "events.jsonl").read_text().splitlines()
+        assert sum(json.loads(line)["event"] == "request_received" for line in events) >= 1
 
 
 def test_supervisor_reports_python_worker_status(tmp_path):

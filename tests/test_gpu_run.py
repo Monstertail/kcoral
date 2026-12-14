@@ -20,6 +20,7 @@ from kcoral.tools import gpu_run, job_runner
 ENVIRONMENT = (
     "KCORAL_URL",
     "KCORAL_CLIENT",
+    "KCORAL_CLIENT_TOKEN",
     "KCORAL_GPU_RUN_ROOT",
     "KCORAL_GPU_RUN_EXCLUDE",
     "KCORAL_GPU_RUN_FALLBACK",
@@ -46,7 +47,7 @@ def job(monkeypatch, tmp_path):
 
 @pytest.fixture
 def pool(monkeypatch, tmp_path):
-    """A CPU server reached through ``Client``; yields the client names calls used."""
+    """A CPU server reached through ``Client``; yields each call's (client name, token)."""
     config = ServerConfig(
         device="cpu",
         sandbox="none",
@@ -60,8 +61,8 @@ def pool(monkeypatch, tmp_path):
         remote.close()
         remote._http = server
 
-        def connect(url, *, client=None):
-            names.append(client)
+        def connect(url, *, client=None, token=None):
+            names.append((client, token))
             return nullcontext(remote)
 
         monkeypatch.setattr(client_module, "Client", connect)
@@ -97,6 +98,7 @@ def test_runs_in_a_copy_of_the_job_and_applies_its_files(job, pool, monkeypatch,
     (job / ".git").mkdir()
     (job / ".git/objects").write_text("not sent")
     monkeypatch.setenv("JOB_ID", "job-7")
+    monkeypatch.setenv("KCORAL_CLIENT_TOKEN", "pool-token")
     script = (
         "import os, pathlib, sys\n"
         "assert pathlib.Path.cwd().name == 'src'\n"
@@ -117,7 +119,7 @@ def test_runs_in_a_copy_of_the_job_and_applies_its_files(job, pool, monkeypatch,
     assert os.access(job / "src/out/run.sh", os.X_OK)
     assert not (job / "src/stale.txt").exists()
     assert (job / ".git/objects").read_text() == "not sent"
-    assert pool == ["job-7"]
+    assert pool == [("job-7", "pool-token")]
     [state] = call_states(job)
     assert state["state"] == "ended" and state["exit"] == 3
     assert state["requested_at"] <= state["granted_at"] <= state["finished_at"]
@@ -143,7 +145,7 @@ def test_a_missing_command_is_the_commands_failure(job, pool, capsys):
 )
 def test_calls_that_did_not_finish_keep_amdpilots_exit_codes(job, monkeypatch, error, code, why):
     class Failing:
-        def __init__(self, url, *, client=None):
+        def __init__(self, url, *, client=None, token=None):
             pass
 
         def __enter__(self):

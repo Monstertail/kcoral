@@ -117,6 +117,10 @@ impl Jobs {
             .route("/jobs", post(submit))
             .route("/jobs/:id", get(status))
             .route("/jobs/:id/result", get(result))
+            .route_layer(axum::middleware::from_fn_with_state(
+                self.0.pool.clone(),
+                super::http::require_client_token,
+            ))
             .with_state(self.clone())
     }
 
@@ -380,7 +384,12 @@ async fn submit(State(jobs): State<Jobs>, request: Request<Body>) -> Result<Resp
         error: None,
         request_headers: encode_headers(&crate::headers::forwarded(
             &parts.headers,
-            &["idempotency-key", "content-length", "expect"],
+            &[
+                "idempotency-key",
+                "content-length",
+                "expect",
+                "authorization",
+            ],
         )),
         response_headers: vec![],
         response_status: 0,

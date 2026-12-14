@@ -401,7 +401,7 @@ def _execute(endpoint, program, timeout_seconds):
     from kcoral.client import Client
 
     try:
-        with Client(endpoint) as client:
+        with Client(endpoint, token=os.environ.get("KCORAL_CLIENT_TOKEN") or None) as client:
             result = client.execute(
                 program, timeout_seconds=timeout_seconds, output_limit_bytes=_OUTPUT_LIMIT_BYTES
             )

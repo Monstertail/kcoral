@@ -9,6 +9,7 @@ use axum::{
     body::Body,
     extract::State,
     http::{HeaderMap, HeaderName, HeaderValue, Request as HttpRequest, Response as HttpResponse},
+    middleware::{self, Next},
     response::{IntoResponse, Json, Response},
     routing::{get, post},
     Router,
@@ -23,15 +24,55 @@ use std::{
     sync::{atomic::Ordering as AtomicOrdering, Arc},
     time::Instant,
 };
+use subtle::ConstantTimeEq;
 use tracing::info;
 use uuid::Uuid;
 
 pub fn app(pool: NodePool) -> Router {
     let http = Router::new()
-        .route("/health", get(health_handler))
         .route("/execute", post(execute_handler))
+        .route_layer(middleware::from_fn_with_state(
+            pool.clone(),
+            require_client_token,
+        ))
+        .route("/health", get(health_handler))
         .with_state(pool.clone());
     http.merge(super::gateway::routes(pool))
+}
+
+/// Refuses a request without the configured client bearer token.
+pub(super) async fn require_client_token(
+    State(pool): State<NodePool>,
+    request: HttpRequest<Body>,
+    next: Next,
+) -> Response {
+    if client_authorized(pool.client_token(), request.headers()) {
+        return next.run(request).await;
+    }
+    let mut response = (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "status": "ERROR",
+            "error": {"kind": "unauthorized", "message": "missing or invalid client bearer token"}
+        })),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        http::header::WWW_AUTHENTICATE,
+        HeaderValue::from_static("Bearer"),
+    );
+    response
+}
+
+fn client_authorized(expected: Option<&str>, headers: &HeaderMap) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|supplied| bool::from(supplied.as_bytes().ct_eq(expected.as_bytes())))
 }
 
 async fn health_handler(State(pool): State<NodePool>) -> Response {
@@ -332,6 +373,7 @@ pub(super) async fn forward_request(
             "host",
             "expect",
             "content-length",
+            "authorization",
             NODE_HEADER,
             "x-request-id",
         ],
@@ -507,6 +549,27 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_token_needs_the_exact_bearer_value() {
+        let mut headers = HeaderMap::new();
+        assert!(client_authorized(None, &headers));
+        assert!(!client_authorized(Some("secret"), &headers));
+        for (value, accepted) in [
+            ("Bearer secret", true),
+            ("Bearer secret2", false),
+            ("Bearer secre", false),
+            ("bearer secret", false),
+            ("Basic secret", false),
+        ] {
+            headers.insert(http::header::AUTHORIZATION, HeaderValue::from_static(value));
+            assert_eq!(
+                client_authorized(Some("secret"), &headers),
+                accepted,
+                "{value}"
+            );
+        }
+    }
+
     #[test]
     fn preserves_repeated_binary_safe_headers() {
         let mut headers = HeaderMap::new();

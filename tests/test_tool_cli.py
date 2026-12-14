@@ -46,7 +46,7 @@ def remote(monkeypatch, tmp_path):
         client = Client("http://testserver")
         client.close()
         client._http = server
-        monkeypatch.setattr(client_module, "Client", lambda url: nullcontext(client))
+        monkeypatch.setattr(client_module, "Client", lambda url, **kwargs: nullcontext(client))
         monkeypatch.setenv("KCORAL_URL", "http://testserver")
         yield
 

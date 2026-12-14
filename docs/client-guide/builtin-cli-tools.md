@@ -76,6 +76,9 @@ KCoral uses the defaults in the options table for any omitted component; it does
 not take that component from `KCORAL_URL`. When overriding an environment URL
 this way, it prints a warning with the selected address.
 
+When the server or Router requires a client token, set `KCORAL_CLIENT_TOKEN` to
+it; the tools send it as an `Authorization: Bearer` header.
+
 ### Files and workspace
 
 `--send` snapshots local inputs before execution. The worker receives regular

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import errno
+import hmac
 import logging
 import re
 import threading
@@ -298,6 +299,12 @@ def create_app(
     @app.post("/execute")
     async def execute_request(request: Request):
         request_id = _request_id(request)
+        if not _client_authorized(request, config.client_token):
+            response = _error_response(
+                401, "unauthorized", "missing or invalid client bearer token", request_id
+            )
+            response.headers["WWW-Authenticate"] = "Bearer"
+            return response
         request.state.request_id = request_id  # so unhandled_error can name it
         headers = {"X-Request-ID": request_id}
         events: EventLogger = request.app.state.events
@@ -620,7 +627,7 @@ def _describe(config: ServerConfig) -> dict[str, object]:
     return {
         key: (
             "<redacted>"
-            if key == "node_token" and value is not None
+            if key in ("node_token", "client_token") and value is not None
             else str(value)
             if isinstance(value, Path)
             else [str(path) for path in value]
@@ -674,6 +681,16 @@ def _disk_full_response(error_number: int, request_id: str) -> JSONResponse:
     response = _error_response(503, "disk_full", "server disk is full; retry later", request_id)
     response.headers["Retry-After"] = str(DISK_FULL_RETRY_AFTER_SECONDS)
     return response
+
+
+def _client_authorized(request: Request, token: str | None) -> bool:
+    """Whether a direct request carries the client token; Router slots need none."""
+    if token is None or request.scope.get("state", {}).get("kcoral_tunnel"):
+        return True
+    supplied = request.headers.get("authorization", "")
+    return supplied.startswith("Bearer ") and hmac.compare_digest(
+        supplied[len("Bearer ") :].encode(), token.encode()
+    )
 
 
 def _error_response(status: int, kind: str, message: str, request_id: str) -> JSONResponse:
